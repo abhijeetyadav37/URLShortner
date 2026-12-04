@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snip - URL Shortener</title>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--line:#334155;--muted:#94a3b8;--text:#e2e8f0;--accent:#6366f1;--accent2:#22d3ee;--danger:#ef4444;--ok:#22c55e}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{padding:28px 20px 8px;text-align:center}
+header h1{margin:0;font-size:2rem}
+header p{margin:6px 0 0;color:var(--muted)}
+main{max-width:1000px;margin:0 auto;padding:16px 20px 60px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin:16px 0}
+.card,.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card small{color:var(--muted);display:block}
+.card b{font-size:1.6rem}
+.panel{margin-bottom:16px}
+.panel h2{margin:0 0 12px;font-size:1.1rem}
+form{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:10px}
+@media(max-width:760px){form{grid-template-columns:1fr}}
+input,select{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:#0b1220;color:var(--text);font-size:.95rem}
+button{padding:9px 14px;border:0;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer}
+button:hover{filter:brightness(1.1)}
+button.danger{background:var(--danger)}
+button.ghost{background:#334155}
+#msg{margin-top:10px;min-height:1.2em;font-size:.9rem}
+.err{color:#fca5a5}.ok{color:#86efac}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{color:var(--muted);font-weight:600}
+td.orig{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+td.actions{white-space:nowrap}
+td.actions button{padding:6px 10px;font-size:.8rem}
+a{color:var(--accent2)}
+.tag{background:#7f1d1d;color:#fecaca;border-radius:6px;padding:1px 6px;font-size:.7rem}
+.empty{color:var(--muted);text-align:center;padding:14px}
+.bar-row{display:grid;grid-template-columns:100px 1fr 40px;gap:10px;align-items:center;margin:6px 0;font-size:.85rem}
+.bar{background:#0b1220;border-radius:6px;height:14px;overflow:hidden}
+.bar div{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2))}
+ul#recent{list-style:none;padding:0;margin:0;font-size:.85rem}
+ul#recent li{padding:6px 0;border-bottom:1px solid var(--line)}
+ul#recent small{color:var(--muted);display:block}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Snip</h1>
+  <p>Shorten links. Track every click.</p>
+</header>
+<main>
+  <section class="cards">
+    <div class="card"><small>Total links</small><b id="totalLinks">0</b></div>
+    <div class="card"><small>Total clicks</small><b id="totalClicks">0</b></div>
+    <div class="card"><small>Top link</small><b id="topLink">-</b></div>
+  </section>
+
+  <section class="panel">
+    <h2>Create a short link</h2>
+    <form id="createForm">
+      <input id="url" type="url" placeholder="https://example.com/a/very/long/link" required>
+      <input id="alias" type="text" placeholder="Custom alias (optional)" maxlength="30">
+      <select id="expires">
+        <option value="">Never expires</option>
+        <option value="1">1 day</option>
+        <option value="7">7 days</option>
+        <option value="30">30 days</option>
+        <option value="365">1 year</option>
+      </select>
+      <button type="submit">Shorten</button>
+    </form>
+    <div id="msg"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Your links</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Short link</th><th>Original URL</th><th>Clicks</th><th>Created</th><th></th></tr></thead>
+        <tbody id="linksBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" id="statsPanel" hidden>
+    <div class="row"><h2 id="statsTitle">Analytics</h2><button class="ghost" id="closeStats">Close</button></div>
+    <p>Total clicks: <b id="statsTotal">0</b></p>
+    <h3>Clicks per day</h3>
+    <div id="daily"></div>
+    <h3>Recent clicks</h3>
+    <ul id="recent"></ul>
+  </section>
+</main>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  if (res.status === 204) return null;
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  if (!res.ok) throw new Error(data && data.message ? data.message : 'Request failed (' + res.status + ')');
+  return data;
+}
+
+function setMsg(text, ok) {
+  const el = $('#msg');
+  el.textContent = text;
+  el.className = ok ? 'ok' : 'err';
+}
+
+async function loadLinks() {
+  const links = await api('/api/urls');
+  $('#totalLinks').textContent = links.length;
+  $('#totalClicks').textContent = links.reduce((sum, l) => sum + l.clickCount, 0);
+  const top = links.slice().sort((a, b) => b.clickCount - a.clickCount)[0];
+  $('#topLink').textContent = top && top.clickCount > 0 ? '/' + top.shortCode : '-';
+
+  const body = $('#linksBody');
+  if (!links.length) {
+    body.innerHTML = '<tr><td colspan="5" class="empty">No links yet. Create your first one above.</td></tr>';
+    return;
+  }
+  body.innerHTML = links.map((l) => `<tr>
+    <td><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">${esc(l.shortUrl)}</a>${l.expired ? ' <span class="tag">expired</span>' : ''}</td>
+    <td class="orig" title="${esc(l.originalUrl)}">${esc(l.originalUrl)}</td>
+    <td>${l.clickCount}</td>
+    <td>${esc(new Date(l.createdAt).toLocaleDateString())}</td>
+    <td class="actions">
+      <button data-action="copy" data-url="${esc(l.shortUrl)}">Copy</button>
+      <button class="ghost" data-action="stats" data-code="${esc(l.shortCode)}">Stats</button>
+      <button class="danger" data-action="delete" data-code="${esc(l.shortCode)}">Delete</button>
+    </td></tr>`).join('');
+}
+
+async function showStats(code) {
+  const s = await api('/api/urls/' + encodeURIComponent(code) + '/stats');
+  $('#statsPanel').hidden = false;
+  $('#statsTitle').textContent = 'Analytics for /' + code;
+  $('#statsTotal').textContent = s.totalClicks;
+  const max = Math.max(1, ...s.clicksByDay.map((d) => d.clicks));
+  $('#daily').innerHTML = s.clicksByDay.length
+    ? s.clicksByDay.map((d) => `<div class="bar-row"><span>${esc(d.date)}</span><div class="bar"><div style="width:${(d.clicks / max * 100).toFixed(1)}%"></div></div><b>${d.clicks}</b></div>`).join('')
+    : '<p class="empty">No clicks yet. Open the short link to generate one.</p>';
+  $('#recent').innerHTML = s.recentClicks.length
+    ? s.recentClicks.map((c) => `<li>${esc(new Date(c.clickedAt).toLocaleString())} - ${esc(c.ipAddress || 'unknown IP')}<small>${esc((c.userAgent || '').slice(0, 90))}</small></li>`).join('')
+    : '<li class="empty">Nothing yet.</li>';
+  $('#statsPanel').scrollIntoView({ behavior: 'smooth' });
+}
+
+$('#createForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const payload = { url: $('#url').value.trim() };
+  const alias = $('#alias').value.trim();
+  const days = $('#expires').value;
+  if (alias) payload.customAlias = alias;
+  if (days) payload.expiresInDays = Number(days);
+  try {
+    const created = await api('/api/urls', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    setMsg('Created: ' + created.shortUrl, true);
+    $('#createForm').reset();
+    await loadLinks();
+  } catch (err) {
+    setMsg(err.message, false);
+  }
+});
+
+$('#linksBody').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const action = btn.dataset.action;
+  try {
+    if (action === 'copy') {
+      await navigator.clipboard.writeText(btn.dataset.url);
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
+    } else if (action === 'stats') {
+      await showStats(btn.dataset.code);
+    } else if (action === 'delete') {
+      if (!window.confirm('Delete /' + btn.dataset.code + ' and its analytics?')) return;
+      await api('/api/urls/' + encodeURIComponent(btn.dataset.code), { method: 'DELETE' });
+      $('#statsPanel').hidden = true;
+      await loadLinks();
+    }
+  } catch (err) {
+    setMsg(err.message, false);
+  }
+});
+
+$('#closeStats').addEventListener('click', () => { $('#statsPanel').hidden = true; });
+
+loadLinks().catch((err) => setMsg(err.message, false));
+</script>
+</body>
+</html>
